@@ -3,25 +3,39 @@
     "publishingInformation": {
       "locales": {
         "en-US": {
-          "summary": "Talk to Hermes via Alexa",
+          "summary": "Talk to your personal AI assistant via Alexa",
           "examplePhrases": [
-            "Alexa, open Hermes",
-            "Alexa, ask Hermes what is quantum computing",
-            "Alexa, ask Hermes to explain general relativity"
+            "Alexa, open my agent",
+            "Alexa, ask my agent what is quantum computing",
+            "Alexa, ask my agent to explain general relativity"
           ],
-          "name": "Hermes",
-          "description": "Talk to Hermes, your personal AI assistant, through any Alexa device. Supports multi-turn conversations with context memory."
+          "name": "my agent",
+          "description": "Talk to your personal AI assistant, through any Alexa device. Supports multi-turn conversations with context memory."
+        },
+        "en-AU": {
+          "summary": "Talk to your personal AI assistant via Alexa",
+          "examplePhrases": [
+            "Alexa, open my agent",
+            "Alexa, ask my agent what is quantum computing",
+            "Alexa, ask my agent to explain general relativity"
+          ],
+          "name": "my agent",
+          "description": "Talk to your personal AI assistant, through any Alexa device. Supports multi-turn conversations with context memory."
         }
       },
       "isAvailableWorldwide": false,
-      "testingInstructions": "Say 'Alexa, open Hermes' to start. Ask any question. Say 'stop' to end.",
+      "testingInstructions": "Say 'Alexa, open my agent' to start. Ask any question. Say 'stop' to end.",
       "category": "KNOWLEDGE_AND_TRIVIA",
-      "distributionCountries": ["US"]
+      "distributionCountries": [
+        "US",
+        "AU",
+        "NZ"
+      ]
     },
     "apis": {
       "custom": {
         "endpoint": {
-          "uri": "arn:aws:lambda:us-east-1:791733233994:function:alexa-hermes-lambda"
+          "uri": "${LAMBDA_ARN}"
         }
       }
     },
@@ -30,6 +44,10 @@
       "allowsPurchases": false,
       "locales": {
         "en-US": {
+          "privacyPolicyUrl": "",
+          "termsOfUseUrl": ""
+        },
+        "en-AU": {
           "privacyPolicyUrl": "",
           "termsOfUseUrl": ""
         }

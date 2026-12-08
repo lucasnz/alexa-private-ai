@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
 # Package and deploy the Lambda function.
+# Code-only update; use full-deploy.sh to change settings or infrastructure.
 # Usage: ./scripts/deploy-lambda.sh [function-name]
 
-set -e
+set -euo pipefail
 
-FUNCTION_NAME="${1:-alexa-hermes-lambda}"
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ENV_FILE="${DEPLOY_ENV_FILE:-$REPO_ROOT/deploy.env}"
+if [ -f "$ENV_FILE" ]; then
+    set -a; . "$ENV_FILE"; set +a
+fi
+
+FUNCTION_NAME="${1:-${FUNCTION_NAME:-alexa-my-agent-lambda}}"
 REGION="${AWS_REGION:-us-east-1}"
-ZIP_PATH="/tmp/alexa-hermes-lambda.zip"
+mkdir -p "$REPO_ROOT/.build"
+ZIP_PATH="$REPO_ROOT/.build/$FUNCTION_NAME.zip"
 
 cd "$(dirname "$0")/../lambda"
 
 echo "Packaging Lambda..."
 rm -f "$ZIP_PATH"
-zip -r "$ZIP_PATH" lambda_function.py
+zip -r "$ZIP_PATH" lambda_function.py llm_providers.py
 
 echo "Deploying to $FUNCTION_NAME..."
 aws lambda update-function-code \

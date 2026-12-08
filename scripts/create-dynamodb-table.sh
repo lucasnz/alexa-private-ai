@@ -2,7 +2,7 @@
 # Create the DynamoDB table for session storage.
 # Run this once after setting up AWS credentials.
 
-TABLE_NAME="${DYNAMODB_TABLE:-alexa-hermes-sessions}"
+TABLE_NAME="${DYNAMODB_TABLE:-alexa-my-agent-sessions}"
 REGION="${AWS_REGION:-us-east-1}"
 
 echo "Creating DynamoDB table: $TABLE_NAME in $REGION"

@@ -1,2 +1,5 @@
 .ask/
 __pycache__/
+.build/
+deploy.env
+.pytest_cache/

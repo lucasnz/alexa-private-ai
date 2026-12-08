@@ -1,0 +1,122 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "my agent",
+      "intents": [
+        {
+          "name": "ChatIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery",
+              "samples": []
+            }
+          ],
+          "samples": [
+            "ask my agent {query}",
+            "tell me {query}",
+            "I want to know {query}",
+            "explain {query}",
+            "what is {query}",
+            "how does {query}",
+            "why is {query}",
+            "say {query}",
+            "tell me about {query}",
+            "I have a question about {query}",
+            "what do you think about {query}",
+            "who is {query}",
+            "where is {query}",
+            "when did {query}",
+            "describe {query}",
+            "talk about {query}",
+            "I'm curious about {query}",
+            "can you explain {query}",
+            "help me understand {query}",
+            "what are {query}",
+            "how do I {query}",
+            "why does {query}",
+            "is it true that {query}",
+            "do you know {query}",
+            "can you tell me {query}",
+            "I wonder {query}",
+            "what about {query}",
+            "how about {query}",
+            "let's discuss {query}",
+            "let's talk about {query}",
+            "what do you know about {query}",
+            "give me information about {query}",
+            "I need to know {query}",
+            "help me with {query}",
+            "can you help me {query}",
+            "what would happen if {query}",
+            "why do {query}",
+            "how can I {query}",
+            "what should I {query}",
+            "tell me more about {query}",
+            "go on about {query}",
+            "continue about {query}",
+            "elaborate on {query}"
+          ]
+        },
+        {
+          "name": "ClearHistoryIntent",
+          "samples": [
+            "clear history",
+            "start over",
+            "new conversation",
+            "forget everything",
+            "reset"
+          ]
+        },
+        {
+          "name": "AMAZON.RepeatIntent"
+        },
+        {
+          "name": "AMAZON.HelpIntent"
+        },
+        {
+          "name": "AMAZON.CancelIntent"
+        },
+        {
+          "name": "AMAZON.StopIntent"
+        },
+        {
+          "name": "AMAZON.FallbackIntent"
+        }
+      ],
+      "types": []
+    },
+    "dialog": {
+      "intents": [
+        {
+          "name": "ChatIntent",
+          "confirmationRequired": false,
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery",
+              "confirmationRequired": false,
+              "elicitationRequired": true,
+              "prompts": {
+                "elicitation": "ElicitQuery"
+              }
+            }
+          ],
+          "prompts": {}
+        }
+      ],
+      "delegationStrategy": "SKILL_RESPONSE"
+    },
+    "prompts": [
+      {
+        "id": "ElicitQuery",
+        "variations": [
+          {
+            "type": "PlainText",
+            "value": "What would you like to know?"
+          }
+        ]
+      }
+    ]
+  }
+}

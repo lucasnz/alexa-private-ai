@@ -1,63 +1,135 @@
-# Alexa Private AI — Hermes Skill
+# Alexa Private AI Skill
 
-Talk to your local Hermes AI agent through Amazon Echo devices.
+Talk to the AI assistant of your choice through Amazon Echo devices. The skill
+("my agent") forwards your questions to any OpenAI-compatible chat API and
+reads the answer back, keeping per-user conversation history for follow-ups.
+
+Supported backends, selected with `AI_PROVIDER`:
+
+- **Open WebUI** (self-hosted)
+- **OpenAI** (ChatGPT models, via the API)
+- **TensorX** (EU-hosted, OpenAI-compatible)
+- **Hermes Agent** gateway (self-hosted)
+- **Any other OpenAI-compatible server** (Ollama, LiteLLM, vLLM…)
 
 **Architecture:**
 
 ```
-Echo → Alexa Skill → AWS Lambda → HTTPS → Caddy → Hermes Gateway (local)
-                                       ↑
-                             Let's Encrypt cert on DuckDNS domain
+Echo → Alexa Skill → AWS Lambda ──HTTPS──→ AI backend (cloud API or your own server)
+                        │
+                        └──→ DynamoDB (conversation history, auto-expires)
 ```
 
 ## Prerequisites
 
 - AWS account (free tier works)
 - Alexa Developer account
-- DuckDNS domain with A record pointing to your public IP
-- Router port-forwarding external port 8443 → your ProBook:8443
-- Hermes gateway running on port 8642
-- Caddy reverse proxy running with TLS (see previous setup)
+- AWS CLI (configured), ASK CLI (`ask configure`), `zip` and `python3` for the scripted deploy
+- Access to one AI backend:
+  - **OpenAI / TensorX:** an API key and a model ID
+  - **Open WebUI / Hermes / other self-hosted:** the server must be reachable from AWS
+    Lambda over HTTPS with a valid certificate — see [Self-hosted backends](#self-hosted-backends)
 
-## 1. Local HTTPS Gateway (Done)
+## Choosing an AI backend
 
-Your local stack should already be running:
+The Lambda speaks the OpenAI Chat Completions format. Set `AI_PROVIDER` (required)
+and the settings it needs:
 
-- **Hermes API:** `http://localhost:8642`
-- **Caddy proxy:** `https://nickcoury.duckdns.org:8443`
-- **Health check:** `curl https://nickcoury.duckdns.org:8443/health`
+| `AI_PROVIDER` | Endpoint called | Required | Notes |
+|---|---|---|---|
+| `openwebui` | `AI_BASE_URL` + `/api/chat/completions` | `AI_BASE_URL`, `AI_MODEL`, API key | Key from Open WebUI **Settings → Account → API keys**; model = Open WebUI model ID |
+| `openai` (alias `chatgpt`) | `https://api.openai.com/v1/chat/completions` | `AI_MODEL`, API key | Uses an OpenAI **API** key (platform billing), not a ChatGPT subscription |
+| `tensorx` | `https://api.tensorx.ai/v1/chat/completions` | `AI_MODEL`, API key | List model IDs with `GET https://api.tensorx.ai/v1/models` |
+| `hermes` | `AI_BASE_URL` + `/v1/chat/completions` | `AI_BASE_URL` | Model defaults to `hermes-agent`; API key optional |
+| `custom` | `AI_BASE_URL` + `AI_CHAT_PATH` | `AI_BASE_URL`, `AI_MODEL` | Any other OpenAI-compatible server |
 
-If Caddy is not running:
+Examples (`deploy.env`, or Lambda environment variables):
 
 ```bash
-~/bin/caddy run --config ~/Caddyfile
+# TensorX
+AI_PROVIDER=tensorx
+AI_MODEL=<id from /v1/models>
+AI_API_KEY_SSM_PARAM=/alexa-my-agent/api-key
+
+# Open WebUI
+AI_PROVIDER=openwebui
+AI_BASE_URL=https://openwebui.example.com
+AI_MODEL=<Open WebUI model ID>
+AI_API_KEY_SSM_PARAM=/alexa-my-agent/api-key
 ```
 
-## 2. Create the Alexa Skill
+### All settings
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `AI_PROVIDER` | – (required) | `openwebui`, `openai`, `tensorx`, `hermes` or `custom` |
+| `AI_MODEL` | `hermes-agent` for hermes, otherwise required | Model ID |
+| `AI_API_KEY_SSM_PARAM` | – | **Preferred.** Name of an SSM SecureString holding the API key |
+| `AI_API_KEY` | – | Plain env-var key (simpler, less secure) |
+| `AI_BASE_URL` | provider preset | Base URL; required for self-hosted providers, or to route a cloud provider via a proxy |
+| `AI_CHAT_PATH` | provider preset | Path appended to the base URL |
+| `AI_TIMEOUT_SECONDS` | `7` | HTTP timeout. Alexa waits ~8 s for a skill response, so keep this below the Lambda timeout |
+| `AI_MAX_TOKENS` | `1024` | `0` to omit |
+| `AI_MAX_TOKENS_PARAM` | `max_completion_tokens` for `openai`, else `max_tokens` | Request field name |
+| `AI_TEMPERATURE` | omitted | Some reasoning models reject non-default temperature |
+| `AI_AUTH_HEADER` | `Authorization` | Send the raw key in a different header instead of `Bearer` |
+| `AI_EXTRA_BODY` | – | JSON object merged into every request, e.g. `{"reasoning_effort":"low"}` |
+| `AI_ALLOW_HTTP` | `false` | Allow a plain `http://` endpoint |
+| `SYSTEM_PROMPT` | built-in voice prompt | Applied per request (not stored), so changes take effect immediately |
+| `DYNAMODB_TABLE` | `alexa-my-agent-sessions` | Conversation history table |
+| `SESSION_TTL_MINUTES` | `10` | History expires after this much inactivity |
+| `MAX_HISTORY` | `20` | Exchanges (question + answer) kept per user |
+| `MAX_SPEECH_LENGTH` | `4000` | Spoken answers are cut at a sentence boundary (hard cap 7500) |
+| `PER_PERSON_HISTORY` | `true` | Separate history per recognised voice profile (see [Conversations](#5-multi-turn-conversations)) |
+| `ALEXA_SKILL_ID` | – | If set, requests from any other skill are rejected |
+| `LAMBDA_SAFETY_MARGIN_SECONDS` | `1.0` | The AI call is cut short this long before the Lambda would time out, so Alexa can still speak an error |
+
+## Quick deploy (scripted)
+
+```bash
+cp deploy.env.example deploy.env   # choose provider, model, region, API key
+./scripts/full-deploy.sh           # safe to re-run
+```
+
+The script creates or updates the IAM role (including SSM read access when
+`AI_API_KEY_SSM_PARAM` is set), stores the API key in SSM, creates the DynamoDB
+table with TTL, deploys the Lambda with your settings, deploys the skill with
+the correct Lambda ARN, and restricts the Alexa trigger to your skill ID.
+After the first run, copy the printed `ALEXA_SKILL_ID` into `deploy.env`.
+
+`skill-package/skill.json` is a template: `${LAMBDA_ARN}` is filled in at deploy
+time into `.build/skill-package` (git-ignored), which is what `ask deploy` uploads.
+
+The manual steps below are the equivalent, if you'd rather click through the consoles.
+
+## 1. Create the Alexa Skill
 
 1. Go to [Alexa Developer Console](https://developer.amazon.com/alexa/console/ask)
 2. Click **Create Skill**
-3. Name: `Hermes`
-4. Default language: **English (US)**
+3. Name: `my agent`
+4. Default language: **English (US)** (then add **English (AU)** under **Language settings** — Australian and New Zealand Echo devices use en-AU, and a skill only answers on devices whose language matches one of its locales)
 5. Choose **Custom** model
-6. Choose **Alexa-hosted (Node.js)** or **Provision your own** → select **Provision your own**
+6. Choose **Provision your own**
 7. Click **Create skill**
 
 ### Interaction Model
 
 1. In the left sidebar, go to **Interaction Model → JSON Editor**
-2. Drag/drop or paste the contents of `skill/interactionModels/custom/en-US.json`
+2. Drag/drop or paste the contents of `skill-package/interactionModels/custom/en-US.json` (repeat for `en-AU.json` in the English (AU) model)
 3. Click **Save Model**, then **Build Model**
+
+To use a different invocation name, change `invocationName` (lowercase) in both
+interaction models and the name/example phrases in `skill-package/skill.json`.
 
 ### Endpoint
 
 1. Go to **Endpoint** in the left sidebar
 2. Select **AWS Lambda ARN**
 3. Note your **Skill ID** (you'll need it for the Lambda trigger)
-4. Paste your Lambda ARN (see step 3)
+4. Paste your Lambda ARN (see step 2). Use the same ARN in place of `${LAMBDA_ARN}` if you upload `skill.json` by hand
 5. Save
 
-## 3. Deploy AWS Lambda
+## 2. Deploy AWS Lambda
 
 ### Create IAM Role
 
@@ -77,33 +149,51 @@ Create a role that Lambda can assume with these permissions:
         "dynamodb:PutItem",
         "dynamodb:DeleteItem"
       ],
-      "Resource": "arn:aws:dynamodb:*:*:table/alexa-hermes-sessions"
+      "Resource": "arn:aws:dynamodb:*:*:table/alexa-my-agent-sessions"
     }
   ]
 }
 ```
 
+- If you store the API key in SSM (`AI_API_KEY_SSM_PARAM`), also add:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:<region>:<account-id>:parameter/alexa-my-agent/api-key"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "kms:Decrypt",
+      "Resource": "*",
+      "Condition": { "StringEquals": { "kms:ViaService": "ssm.<region>.amazonaws.com" } }
+    }
+  ]
+}
+```
+
+  Create the parameter with:
+  `aws ssm put-parameter --name /alexa-my-agent/api-key --type SecureString --value <key>`
+
 ### Create Lambda Function
 
 1. Go to [AWS Lambda Console](https://console.aws.amazon.com/lambda)
 2. Click **Create function**
-3. Name: `alexa-hermes-lambda`
+3. Name: `alexa-my-agent-lambda`
 4. Runtime: **Python 3.12**
 5. Architecture: **x86_64**
 6. Execution role: use the IAM role above
 7. Click **Create function**
+8. Under **Configuration → General configuration**, set the timeout to **10 seconds**
 
 ### Environment Variables
 
-Add these environment variables in the Lambda config:
-
-| Variable | Value |
-|----------|-------|
-| `HERMES_URL` | `https://nickcoury.duckdns.org:8443/v1/chat/completions` |
-| `MODEL` | `hermes-agent` |
-| `DYNAMODB_TABLE` | `alexa-hermes-sessions` |
-| `SESSION_TTL_MINUTES` | `10` |
-| `MAX_HISTORY` | `20` |
+Add the variables for your chosen backend (see [Choosing an AI backend](#choosing-an-ai-backend)),
+plus `DYNAMODB_TABLE` if you used a different table name.
 
 ### Add Alexa Trigger
 
@@ -121,63 +211,108 @@ With AWS CLI configured:
 ```
 
 Or manually in the [DynamoDB Console](https://console.aws.amazon.com/dynamodb):
-- Table name: `alexa-hermes-sessions`
+- Table name: `alexa-my-agent-sessions`
 - Partition key: `userId` (String)
 - Enable TTL on attribute: `ttl`
 
 ### Deploy Code
 
 ```bash
-./scripts/deploy-lambda.sh alexa-hermes-lambda
+./scripts/deploy-lambda.sh            # code only; reads FUNCTION_NAME/AWS_REGION from deploy.env
 ```
 
 Or manually:
-1. Zip `lambda/lambda_function.py`
+1. Zip `lambda/lambda_function.py` and `lambda/llm_providers.py`
 2. In Lambda console, upload the zip under **Code → Upload from → .zip file**
 
-## 4. Test the Skill
+## 3. Test the Skill
 
 ### In the Developer Console
 
 1. Go to **Test** tab
 2. Enable testing for this skill
-3. Type or speak: `open hermes`
+3. Type or speak: `open my agent`
 4. Then ask a question
 
 ### On Your Echo
 
 1. Open the Alexa app on your phone
 2. Go to **More → Skills & Games → Your Skills → Dev**
-3. Find **Hermes** and enable it
-4. Say: **"Alexa, open Hermes"**
+3. Find **my agent** and enable it
+4. Say: **"Alexa, open my agent"**
 5. Ask anything: **"What is the capital of France?"**
+
+Or in one go: **"Alexa, ask my agent what is the capital of France"**.
+
+## 4. Australia / New Zealand
+
+The skill ships with `en-US` and `en-AU` locales and is distributed to US, AU and NZ.
+`en-AU.json` is a copy of `en-US.json`; keep the two in sync when you change intents.
+For lower latency from NZ/AU you can deploy the Lambda to `us-west-2` (Alexa's Far East
+endpoint region) by setting `AWS_REGION=us-west-2` in `deploy.env`.
 
 ## 5. Multi-Turn Conversations
 
-The skill keeps conversation history in DynamoDB keyed by your Alexa `userId`, so:
-- You can say **"Alexa, open Hermes"** and continue previous conversations
+The skill keeps conversation history in DynamoDB, so:
+- You can say **"Alexa, open my agent"** and continue previous conversations
 - History auto-expires after 10 minutes of inactivity (configurable via `SESSION_TTL_MINUTES`)
-- Say **"clear history"** or **"start over"** to reset
+- Say **"clear history"** or **"start over"** to reset (saying "stop" keeps history until the TTL expires)
 
-## 6. Cert Renewal
+History is keyed by Alexa's `userId`, which is unique per Amazon account **and** per skill,
+so different accounts never see each other's conversations. Everyone in a household who
+shares one Amazon account would otherwise share one history; to separate them:
 
-`acme.sh` auto-renews the Let's Encrypt cert. Caddy is reloaded automatically via the `--reloadcmd` hook. No manual action needed.
+1. In the Alexa Developer Console, open **Build → Tools → Skill Personalization** and enable it.
+2. Have each person set up an Alexa voice profile in the Alexa app.
+3. Leave `PER_PERSON_HISTORY=true` (the default). Recognised speakers get their own history;
+   unrecognised voices fall back to the account-level history.
 
-To force a test renewal:
+The Lambda logs only a 12-character hash of the history key, never the raw `userId`.
+
+## Self-hosted backends
+
+For Open WebUI, Hermes or another server on your own network, Lambda must reach it
+over the internet with a publicly trusted TLS certificate:
+
+- A DNS name pointing at your public IP (for example a DuckDNS domain)
+- Router port-forwarding to the host running a reverse proxy
+- A reverse proxy with TLS (for example Caddy or nginx with Let's Encrypt) in front of the backend
+- Set `AI_BASE_URL` to the public HTTPS address, e.g. `https://your-domain.duckdns.org:8443`
+
+Check it from outside your network before deploying:
 
 ```bash
-~/.acme.sh/acme.sh --renew -d nickcoury.duckdns.org --force
+curl -H "Authorization: Bearer <key>" https://your-domain.example/<chat path> \
+     -H "Content-Type: application/json" \
+     -d '{"model":"<model>","messages":[{"role":"user","content":"hi"}]}'
 ```
+
+Exposing a self-hosted AI server to the internet makes it reachable by anyone:
+require an API key on the backend (Open WebUI does by default) and keep it patched.
 
 ## Troubleshooting
 
 | Issue | Fix |
 |-------|-----|
-| "Skill not responding" | Check Caddy is running; verify `curl https://nickcoury.duckdns.org:8443/health` from outside your network |
 | "There was a problem with the requested skill's response" | Check CloudWatch Logs for the Lambda function |
-| Lambda timeout | Increase Lambda timeout to 10s; verify Hermes gateway responds quickly |
-| No session memory | Verify DynamoDB table exists and Lambda IAM role has CRUD permissions |
-| Long responses cut off | `MAX_SPEECH_LENGTH` truncates at 4000 chars; adjust env var or use shorter prompts |
+| Cold-start `ConfigError` in CloudWatch | A required `AI_*` variable is missing (including `AI_PROVIDER`); the message names it |
+| "I can't reach the AI service" | Self-hosted: verify the `curl` check above from outside your network. Cloud: check `AI_BASE_URL` overrides |
+| "…rejected my credentials" | Wrong or expired API key, or `AI_AUTH_HEADER` doesn't match what the backend expects |
+| "…couldn't find that model or endpoint" | Wrong `AI_MODEL`, or wrong `AI_BASE_URL`/`AI_CHAT_PATH` |
+| `AccessDeniedException` on SSM at cold start | Role is missing the SSM/KMS policy above, or `AI_API_KEY_SSM_PARAM` has the wrong name/region |
+| Lambda timeout / "that took too long" | Lambda timeout should be 10s; keep `AI_TIMEOUT_SECONDS` below it and use a faster model / lower `AI_MAX_TOKENS` |
+| No session memory | Verify DynamoDB table exists and Lambda IAM role has the DynamoDB permissions |
+| Long responses cut off | `MAX_SPEECH_LENGTH` truncates at 4000 chars (capped at 7500 — Alexa rejects speech over 8000); adjust env var, `AI_MAX_TOKENS`, or ask for shorter answers |
+
+## Tests
+
+```bash
+pip install pytest
+pytest
+```
+
+The tests need no AWS account or network: DynamoDB is replaced with an in-memory
+table and the AI backend with a local mock server.
 
 ## Project Structure
 
@@ -185,15 +320,20 @@ To force a test renewal:
 alexa-private-ai/
 ├── lambda/
 │   ├── lambda_function.py   # Main Lambda handler
+│   ├── llm_providers.py     # AI backend selection (AI_PROVIDER)
 │   └── requirements.txt     # Python deps (boto3 is built-in)
-├── skill/
-│   ├── skill.json           # Skill manifest
+├── skill-package/
+│   ├── skill.json           # Skill manifest template (${LAMBDA_ARN})
 │   └── interactionModels/
 │       └── custom/
-│           └── en-US.json   # Voice interaction model
+│           ├── en-US.json   # Voice interaction model
+│           └── en-AU.json   # Copy for Australia / New Zealand
 ├── scripts/
+│   ├── full-deploy.sh       # Re-runnable end-to-end deploy (reads deploy.env)
 │   ├── create-dynamodb-table.sh
-│   └── deploy-lambda.sh
+│   └── deploy-lambda.sh     # Code-only update
+├── tests/                   # pytest suite (no AWS/network needed)
+├── deploy.env.example
 └── README.md
 ```
 
@@ -204,3 +344,8 @@ alexa-private-ai/
 - [ ] Add card output for Alexa app display
 - [ ] Whisper audio forwarding for higher-quality STT
 - [ ] Home Assistant integration for smart home context
+
+## Credits
+
+Based on [nickcoury/alexa-private-ai](https://github.com/nickcoury/alexa-private-ai),
+originally built for the Hermes Agent gateway.

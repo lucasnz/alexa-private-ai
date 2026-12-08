@@ -1,7 +1,7 @@
 {
   "interactionModel": {
     "languageModel": {
-      "invocationName": "hermes",
+      "invocationName": "my agent",
       "intents": [
         {
           "name": "ChatIntent",
@@ -13,7 +13,7 @@
             }
           ],
           "samples": [
-            "ask hermes {query}",
+            "ask my agent {query}",
             "tell me {query}",
             "I want to know {query}",
             "explain {query}",
