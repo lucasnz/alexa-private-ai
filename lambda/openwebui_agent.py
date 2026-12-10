@@ -92,6 +92,9 @@ def complete(cfg, messages, timeout):
                 "session_id": "alexa-" + str(uuid.uuid4()),
                 "features": {"web_search": cfg.agent_web_search},
                 "tool_ids": list(cfg.agent_tool_ids),
+                "skill_ids": list(cfg.agent_skill_ids),
+                "params": {"system": next((m.get("content", "") for m in messages
+                                           if m.get("role") == "system"), "")},
                 "background_tasks": {"title_generation": False,
                                      "tags_generation": False, "follow_up_generation": False}}
         if cfg.max_tokens:
@@ -99,7 +102,7 @@ def complete(cfg, messages, timeout):
         if cfg.temperature is not None:
             body["temperature"] = cfg.temperature
         reserved = {"stream", "tools", "chat_id", "id", "session_id", "tool_ids",
-                    "features", "user_message", "messages", "model"}
+                    "features", "user_message", "messages", "model", "skill_ids", "params"}
         body.update({k: v for k, v in cfg.extra_body.items() if k not in reserved})
         started = call("POST", "/api/chat/completions", body)
         if not isinstance(started, dict) or not started.get("status"):

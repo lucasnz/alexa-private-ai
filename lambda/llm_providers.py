@@ -88,6 +88,7 @@ class LLMConfig:
     agent_mode: bool = False
     agent_web_search: bool = False
     agent_tool_ids: tuple[str, ...] = ()
+    agent_skill_ids: tuple[str, ...] = ()
     agent_poll_interval: float = 0.25
 
     @classmethod
@@ -132,6 +133,7 @@ class LLMConfig:
         if agent_mode and provider != "openwebui":
             raise ConfigError("OPENWEBUI_AGENT_MODE requires AI_PROVIDER=openwebui")
         tool_ids = tuple(x.strip() for x in env.get("OPENWEBUI_TOOL_IDS", "").split(",") if x.strip())
+        skill_ids = tuple(x.strip() for x in env.get("OPENWEBUI_SKILL_IDS", "").split(",") if x.strip())
         poll_interval = float(env.get("OPENWEBUI_AGENT_POLL_SECONDS", "0.25"))
         if poll_interval <= 0:
             raise ConfigError("OPENWEBUI_AGENT_POLL_SECONDS must be positive")
@@ -151,6 +153,7 @@ class LLMConfig:
             agent_mode=agent_mode,
             agent_web_search=env.get("OPENWEBUI_WEB_SEARCH", "false").lower() == "true",
             agent_tool_ids=tool_ids,
+            agent_skill_ids=skill_ids,
             agent_poll_interval=poll_interval,
             # OpenAI's newer models reject max_tokens in favour of
             # max_completion_tokens; most other servers expect max_tokens.

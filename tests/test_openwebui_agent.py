@@ -6,12 +6,14 @@ import openwebui_agent as agent
 def config(**kw):
     return LLMConfig.from_env({"AI_PROVIDER": "openwebui", "AI_BASE_URL": "https://example.org",
         "AI_MODEL": "model", "AI_API_KEY": "secret", "OPENWEBUI_AGENT_MODE": "true",
-        "OPENWEBUI_WEB_SEARCH": "true", "OPENWEBUI_TOOL_IDS": "metlink,other", **kw})
+        "OPENWEBUI_WEB_SEARCH": "true", "OPENWEBUI_TOOL_IDS": "metlink,other",
+        "OPENWEBUI_SKILL_IDS": "metlink-transport, other-skill", **kw})
 
 
 def test_agent_config():
     c = config()
     assert c.agent_mode and c.agent_web_search and c.agent_tool_ids == ("metlink", "other")
+    assert c.agent_skill_ids == ("metlink-transport", "other-skill")
     with pytest.raises(ConfigError):
         LLMConfig.from_env({"AI_PROVIDER": "tensorx", "AI_MODEL": "m", "AI_API_KEY": "k",
                             "OPENWEBUI_AGENT_MODE": "true"})
@@ -27,6 +29,8 @@ def test_native_agent_flow(monkeypatch):
             assert body["stream"] is True
             assert body["features"]["web_search"] is True
             assert body["tool_ids"] == ["metlink", "other"]
+            assert body["skill_ids"] == ["metlink-transport", "other-skill"]
+            assert body["params"]["system"] == "Be brief"
             assert body["chat_id"] == "chat1" and body["session_id"]
             assert body["user_message"]["role"] == "user"
             assert body["messages"][0]["role"] == "system"

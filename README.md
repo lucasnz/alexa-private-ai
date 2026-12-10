@@ -437,3 +437,18 @@ An unexpected interruption between result delivery and history persistence
 can leave a delivered answer out of history. This design is intended for a
 single private user/household and should be validated in a development skill
 before relying on it.
+
+### Open WebUI skills and system parameters
+
+For native agent mode, optionally set `OPENWEBUI_SKILL_IDS` to a comma-separated
+list of Open WebUI **skill IDs** (distinct from Workspace Tool IDs). For example:
+
+```bash
+OPENWEBUI_TOOL_IDS=metlink_public_transport
+OPENWEBUI_SKILL_IDS=metlink-transport
+```
+
+The native agent request includes `skill_ids` and `params.system`, populated
+from the first system message. The system message is also retained in
+`messages` to match the browser request structure. These fields are used only
+for Open WebUI native agent mode, not for other providers.
