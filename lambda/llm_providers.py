@@ -84,6 +84,10 @@ class LLMConfig:
     temperature: Optional[float] = None
     extra_body: Mapping = field(default_factory=dict)
     max_tokens_param: str = "max_tokens"
+    agent_mode: bool = False
+    agent_web_search: bool = False
+    agent_tool_ids: tuple[str, ...] = ()
+    agent_poll_interval: float = 0.25
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "LLMConfig":
@@ -123,6 +127,14 @@ class LLMConfig:
             if not isinstance(extra, dict):
                 raise ConfigError("AI_EXTRA_BODY must be a JSON object")
 
+        agent_mode = env.get("OPENWEBUI_AGENT_MODE", "false").lower() == "true"
+        if agent_mode and provider != "openwebui":
+            raise ConfigError("OPENWEBUI_AGENT_MODE requires AI_PROVIDER=openwebui")
+        tool_ids = tuple(x.strip() for x in env.get("OPENWEBUI_TOOL_IDS", "").split(",") if x.strip())
+        poll_interval = float(env.get("OPENWEBUI_AGENT_POLL_SECONDS", "0.25"))
+        if poll_interval <= 0:
+            raise ConfigError("OPENWEBUI_AGENT_POLL_SECONDS must be positive")
+
         return cls(
             provider=provider,
             url=url,
@@ -134,6 +146,10 @@ class LLMConfig:
             # Omitted unless set: some reasoning models reject non-default values.
             temperature=_opt_float(env.get("AI_TEMPERATURE")),
             extra_body=extra,
+            agent_mode=agent_mode,
+            agent_web_search=env.get("OPENWEBUI_WEB_SEARCH", "false").lower() == "true",
+            agent_tool_ids=tool_ids,
+            agent_poll_interval=poll_interval,
             # OpenAI's newer models reject max_tokens in favour of
             # max_completion_tokens; most other servers expect max_tokens.
             max_tokens_param=env.get(
@@ -175,6 +191,12 @@ class ChatClient:
 
     def complete(self, messages: list[dict], timeout: Optional[float] = None) -> str:
         cfg = self.cfg
+        if cfg.agent_mode:
+            from openwebui_agent import AgentError, complete as agent_complete
+            try:
+                return agent_complete(cfg, messages, timeout or cfg.timeout)
+            except AgentError as exc:
+                raise LLMError(str(exc), exc.spoken) from exc
         body: dict = {"model": cfg.model, "messages": messages, "stream": False}
         if cfg.max_tokens:
             body[cfg.max_tokens_param] = cfg.max_tokens

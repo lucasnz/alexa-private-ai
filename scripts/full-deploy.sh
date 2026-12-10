@@ -132,7 +132,7 @@ BUILD_DIR="$REPO_ROOT/.build"
 ZIP_PATH="$BUILD_DIR/$FUNCTION_NAME.zip"
 mkdir -p "$BUILD_DIR"
 rm -f "$ZIP_PATH"
-(cd "$REPO_ROOT/lambda" && zip -q "$ZIP_PATH" lambda_function.py llm_providers.py)
+(cd "$REPO_ROOT/lambda" && zip -q "$ZIP_PATH" lambda_function.py llm_providers.py openwebui_agent.py)
 
 # Forward only the runtime settings that are actually set. JSON (not the CLI
 # shorthand) so URLs, commas and JSON values like AI_EXTRA_BODY survive intact.
@@ -141,6 +141,7 @@ import json, os
 names = """AI_PROVIDER AI_MODEL AI_BASE_URL AI_CHAT_PATH AI_API_KEY AI_API_KEY_SSM_PARAM
 AI_AUTH_HEADER AI_TIMEOUT_SECONDS AI_MAX_TOKENS AI_MAX_TOKENS_PARAM AI_TEMPERATURE
 AI_EXTRA_BODY AI_ALLOW_HTTP SYSTEM_PROMPT DYNAMODB_TABLE
+OPENWEBUI_AGENT_MODE OPENWEBUI_WEB_SEARCH OPENWEBUI_TOOL_IDS OPENWEBUI_AGENT_POLL_SECONDS
 SESSION_TTL_MINUTES MAX_HISTORY MAX_SPEECH_LENGTH PER_PERSON_HISTORY
 LAMBDA_SAFETY_MARGIN_SECONDS ALEXA_SKILL_ID""".split()
 print(json.dumps({"Variables": {n: os.environ[n] for n in names if os.environ.get(n)}}))

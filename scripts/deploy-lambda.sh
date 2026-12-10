@@ -20,7 +20,7 @@ cd "$(dirname "$0")/../lambda"
 
 echo "Packaging Lambda..."
 rm -f "$ZIP_PATH"
-zip -r "$ZIP_PATH" lambda_function.py llm_providers.py
+zip -r "$ZIP_PATH" lambda_function.py llm_providers.py openwebui_agent.py
 
 echo "Deploying to $FUNCTION_NAME..."
 aws lambda update-function-code \

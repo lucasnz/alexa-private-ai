@@ -345,6 +345,46 @@ alexa-private-ai/
 - [ ] Whisper audio forwarding for higher-quality STT
 - [ ] Home Assistant integration for smart home context
 
+## Open WebUI native agent mode (optional)
+
+For Open WebUI Workspace Tools and built-in web search, the ordinary non-streaming
+Chat Completions API is insufficient. This opt-in mode uses Open WebUI's saved-chat
+native tool loop: create a temporary chat, start a streaming run, poll until complete,
+read the answer, and delete the temporary chat. It keeps DynamoDB as the only
+conversation-history store across Alexa turns.
+
+```bash
+AI_PROVIDER=openwebui
+AI_BASE_URL=https://your-openwebui-host
+AI_MODEL=your-model-id
+OPENWEBUI_AGENT_MODE=true
+OPENWEBUI_WEB_SEARCH=true
+OPENWEBUI_TOOL_IDS=your_workspace_tool_id
+```
+
+Get tool IDs using an Open WebUI API key:
+
+```bash
+curl -s -H "Authorization: Bearer $OWUI_KEY" \
+  "$OWUI_URL/api/v1/tools/" | jq '.[] | {id, name}'
+```
+
+The key must belong to an Open WebUI user permitted to use web search and the
+selected Workspace Tools. Set Function Calling to **Native** on the model.
+Model default tools and default features are not automatically copied into API
+requests; explicitly list the tool IDs and enable web search above.
+
+**Latency limitation:** Open WebUI may need several LLM/tool rounds. Alexa's
+short response deadline still applies, so a seven-second AI budget can time out.
+If it does, the skill speaks a timeout message; it cannot deliver the answer later.
+Temporary chats are deleted on success or ordinary failure, but may remain if
+the deadline is exhausted or Lambda is terminated. Consider periodic cleanup.
+
+Disable agent mode with `OPENWEBUI_AGENT_MODE=false` to restore the existing
+fast, non-streaming completion path. Other providers are unchanged.
+
+Reference: https://docs.openwebui.com/reference/server-side-tool-calling
+
 ## Credits
 
 Based on [nickcoury/alexa-private-ai](https://github.com/nickcoury/alexa-private-ai),
