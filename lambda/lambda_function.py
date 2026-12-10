@@ -10,6 +10,7 @@ from llm_providers import ChatClient, LLMConfig, LLMError, to_speech
 # Validated at cold start so mis-configuration fails loudly in CloudWatch.
 LLM = ChatClient(LLMConfig.from_env())
 print(f"LLM provider={LLM.cfg.provider} url={LLM.cfg.url} model={LLM.cfg.model}")
+ASYNC_ENABLED = os.environ.get('AI_ASYNC_ENABLED', 'false').lower() == 'true'
 SESSION_TTL_MINUTES = int(os.environ.get('SESSION_TTL_MINUTES', '10'))
 MAX_HISTORY = int(os.environ.get('MAX_HISTORY', '20'))
 MAX_SPEECH_LENGTH = min(int(os.environ.get('MAX_SPEECH_LENGTH', '4000')), 7500)
@@ -32,6 +33,9 @@ SYSTEM_PROMPT = os.environ.get(
 
 
 def lambda_handler(event, context):
+    if event.get('type') == 'async_worker':
+        from async_jobs import worker
+        return worker(event, context)
     request_type = event['request']['type']
     intent = event['request'].get('intent', {}).get('name')
     # Don't log the raw event: it contains user IDs, API access tokens and the query.
@@ -119,6 +123,9 @@ def handle_intent(event, context=None):
             end_session=False
         )
 
+    if intent_name == 'GetResultIntent' and ASYNC_ENABLED:
+        return _async_result(user_id)
+
     if intent_name == 'AMAZON.RepeatIntent':
         last = next((m['content'] for m in reversed(get_session_history(user_id))
                      if m['role'] == 'assistant'), None)
@@ -129,6 +136,11 @@ def handle_intent(event, context=None):
         )
 
     if intent_name == 'ClearHistoryIntent':
+        if ASYNC_ENABLED:
+            from async_jobs import latest, status
+            current = latest(user_id)
+            if current and status(current) in ('pending', 'running'):
+                return build_response("I'm still working on a request. Please get its result before clearing history.", end_session=False)
         clear_session(user_id)
         return build_response(
             "Conversation history cleared. What would you like to talk about?",
@@ -170,6 +182,8 @@ def handle_intent(event, context=None):
         )
 
     history = get_session_history(user_id)
+    if ASYNC_ENABLED:
+        return _async_question(event, context, user_id, query, history)
     history.append({'role': 'user', 'content': query})
 
     try:
@@ -199,6 +213,65 @@ def handle_intent(event, context=None):
             reprompt="Would you like to try again?",
             end_session=False
         )
+
+
+
+
+def _async_result(user_id, job=None):
+    from async_jobs import latest, status, deliver
+    job = job or latest(user_id)
+    state = status(job)
+    if state == 'missing':
+        speech = "There's no outstanding request."
+    elif state in ('pending', 'running'):
+        speech = "I'm still working on that. Ask me for the result shortly."
+    elif state == 'failed':
+        speech = "That request didn't complete. Please ask me again."
+    elif job.get('delivered'):
+        speech = "You've already received that answer. Ask me another question."
+    elif deliver(user_id, job['jobId']):
+        # Only the first delivery adds the turn to the conversation.
+        history = get_session_history(user_id)
+        history.extend([job['messages'][-1], {'role': 'assistant', 'content': job['result']}])
+        save_session(user_id, history)
+        speech = job['result']
+    else:
+        speech = "You've already received that answer."
+    return build_response(speech, reprompt="Anything else?", end_session=False)
+
+
+def _async_question(event, context, user_id, query, history):
+    from async_jobs import submit, dispatch, get, latest, status, update_failed, WAIT
+    request_id = event['request'].get('requestId')
+    if not request_id:
+        return build_response("I couldn't identify that request. Please try again.", end_session=False)
+    messages = [{'role': 'system', 'content': SYSTEM_PROMPT}] + history + [{'role': 'user', 'content': query}]
+    try:
+        job, created = submit(user_id, request_id, messages, LLM.cfg.model)
+        if not created:
+            if job['jobId'] != __import__('async_jobs').job_id(request_id):
+                return _async_result(user_id, job)
+        else:
+            try:
+                dispatch(user_id, job['jobId'])
+            except Exception:
+                try:
+                    update_failed(user_id, job['jobId'])
+                except Exception:
+                    pass
+                raise
+        deadline = time.monotonic() + WAIT
+        if context is not None:
+            deadline = min(deadline, time.monotonic() + max(0, context.get_remaining_time_in_millis()/1000 - LAMBDA_SAFETY_MARGIN))
+        while time.monotonic() < deadline:
+            job = get(user_id, job['jobId'])
+            if status(job) not in ('pending', 'running'):
+                return _async_result(user_id, job)
+            time.sleep(min(.25, max(0, deadline - time.monotonic())))
+        return build_response("I'm still working on that. Ask me for the result shortly.", end_session=False)
+    except Exception as exc:
+        print('Async job error:', type(exc).__name__)
+        return build_response("I couldn't start that request. Please try again.", end_session=False)
 
 
 def handle_session_end(event):

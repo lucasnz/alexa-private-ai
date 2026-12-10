@@ -82,6 +82,17 @@
         },
         {
           "name": "AMAZON.FallbackIntent"
+        },
+        {
+          "name": "GetResultIntent",
+          "samples": [
+            "get the result",
+            "what did you find",
+            "is my answer ready",
+            "tell me the answer",
+            "check my request",
+            "give me the result"
+          ]
         }
       ],
       "types": []
