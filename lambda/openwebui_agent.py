@@ -26,6 +26,7 @@ def _http(base, key, method, path, deadline, body=None, auth_header="Authorizati
     req = urllib.request.Request(base + path,
         data=json.dumps(body).encode() if body is not None else None,
         headers=headers, method=method)
+    started_at = time.monotonic()
     try:
         with urllib.request.urlopen(req, timeout=max(.1, remaining)) as response:
             data = response.read()
@@ -40,6 +41,21 @@ def _http(base, key, method, path, deadline, body=None, auth_header="Authorizati
             "The search took too long or the AI service is unavailable.") from exc
     except (ValueError, UnicodeError) as exc:
         raise AgentError("Invalid Open WebUI JSON") from exc
+    finally:
+        # Use fixed operation labels, never chat IDs, URLs, keys or content.
+        if path == "/api/v1/chats/new":
+            operation = "create_chat"
+        elif path == "/api/chat/completions":
+            operation = "start_agent"
+        elif path.endswith("/runs"):
+            operation = "poll_runs"
+        elif method == "DELETE":
+            operation = "delete_chat"
+        else:
+            operation = "read_chat"
+        log.warning("Open WebUI %s elapsed=%.3fs remaining=%.3fs",
+                    operation, time.monotonic() - started_at,
+                    max(0.0, deadline - time.monotonic()))
 
 
 def complete(cfg, messages, timeout):
@@ -49,7 +65,8 @@ def complete(cfg, messages, timeout):
     if not cfg.url.endswith("/api/chat/completions"):
         raise AgentError("Agent mode requires /api/chat/completions endpoint")
     base = cfg.url[:-len("/api/chat/completions")].rstrip("/")
-    deadline = time.monotonic() + timeout
+    started_at = time.monotonic()
+    deadline = started_at + timeout
     uid, aid = str(uuid.uuid4()), str(uuid.uuid4())
     now = int(time.time())
     question = next((m.get("content") for m in reversed(messages) if m.get("role") == "user"), None)
@@ -104,7 +121,9 @@ def complete(cfg, messages, timeout):
             raise AgentError("Empty agent response")
         return content.strip()
     finally:
-        if chat_id:
+        log.warning("Open WebUI agent total=%.3fs save_chats=%s",
+                    time.monotonic() - started_at, cfg.agent_save_chats)
+        if chat_id and not cfg.agent_save_chats:
             try:
                 if deadline - time.monotonic() > .2:
                     call("DELETE", "/api/v1/chats/" + urllib.parse.quote(chat_id, safe=""))

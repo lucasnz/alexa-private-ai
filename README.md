@@ -389,3 +389,17 @@ Reference: https://docs.openwebui.com/reference/server-side-tool-calling
 
 Based on [nickcoury/alexa-private-ai](https://github.com/nickcoury/alexa-private-ai),
 originally built for the Hermes Agent gateway.
+
+### Retain Open WebUI agent chats and inspect timings
+
+Set `OPENWEBUI_SAVE_CHATS=true` in `deploy.env` and run
+`./scripts/full-deploy.sh`. Each Alexa request then retains its own Open WebUI
+chat for the API-key user. This is intended for debugging; saved chats may
+contain personal questions and tool results. Set the option to `false` again
+when finished. Previously saved chats are not automatically deleted.
+
+CloudWatch logs show timings for `create_chat`, `start_agent`, `poll_runs`,
+`read_chat`, and `delete_chat` (when enabled), plus total agent duration and
+remaining time budget. They do not log prompts, keys, chat IDs or responses.
+A timeout close to `AI_TIMEOUT_SECONDS` usually means the shared agent
+budget has been exhausted, not necessarily a TCP connection failure.

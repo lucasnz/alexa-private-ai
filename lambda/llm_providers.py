@@ -84,6 +84,7 @@ class LLMConfig:
     temperature: Optional[float] = None
     extra_body: Mapping = field(default_factory=dict)
     max_tokens_param: str = "max_tokens"
+    agent_save_chats: bool = False
     agent_mode: bool = False
     agent_web_search: bool = False
     agent_tool_ids: tuple[str, ...] = ()
@@ -146,6 +147,7 @@ class LLMConfig:
             # Omitted unless set: some reasoning models reject non-default values.
             temperature=_opt_float(env.get("AI_TEMPERATURE")),
             extra_body=extra,
+            agent_save_chats=env.get("OPENWEBUI_SAVE_CHATS", "false").lower() == "true",
             agent_mode=agent_mode,
             agent_web_search=env.get("OPENWEBUI_WEB_SEARCH", "false").lower() == "true",
             agent_tool_ids=tool_ids,
