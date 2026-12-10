@@ -18,6 +18,9 @@ fi
 FUNCTION_NAME="${FUNCTION_NAME:-alexa-my-agent-lambda}"
 ROLE_NAME="${ROLE_NAME:-${FUNCTION_NAME}-role}"
 TABLE_NAME="${DYNAMODB_TABLE:-alexa-my-agent-sessions}"
+JOBS_TABLE="${AI_JOBS_TABLE:-alexa-my-agent-jobs}"
+WORKER_NAME="${AI_WORKER_FUNCTION:-alexa-my-agent-worker}"
+WORKER_TIMEOUT="${AI_WORKER_TIMEOUT_SECONDS:-60}"
 REGION="${AWS_REGION:-us-east-1}"
 LAMBDA_TIMEOUT="${LAMBDA_TIMEOUT:-10}"
 ASK_PROFILE="${ASK_PROFILE:-default}"
@@ -65,7 +68,8 @@ aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name AlexaMyAgentDynam
   "Statement": [{
     "Effect": "Allow",
     "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
-    "Resource": "arn:aws:dynamodb:'"$REGION"':'"$ACCOUNT_ID"':table/'"$TABLE_NAME"'"
+    "Resource": ["arn:aws:dynamodb:'"$REGION"':'"$ACCOUNT_ID"':table/'"$TABLE_NAME"'",
+                 "arn:aws:dynamodb:'"$REGION"':'"$ACCOUNT_ID"':table/'"$JOBS_TABLE"'"]
   }]}'
 
 if [ -n "${AI_API_KEY_SSM_PARAM:-}" ]; then
@@ -85,6 +89,11 @@ if [ "$NEW_ROLE" = true ]; then
     echo "  waiting for new role to propagate"
     sleep 10
 fi
+
+# Permit Alexa Lambda to enqueue only its own worker; no wildcard invocation.
+aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name AlexaAsyncWorkerInvoke \
+    --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+    "Action":"lambda:InvokeFunction","Resource":"arn:aws:lambda:'"$REGION"':'"$ACCOUNT_ID"':function:'"$WORKER_NAME"'"}]}'
 
 # --------------------------------------------------------------------------- #
 echo "[2/7] API key (SSM)"
@@ -125,6 +134,22 @@ else
         --time-to-live-specification Enabled=true,AttributeName=ttl >/dev/null
 fi
 
+if [ "${AI_ASYNC_ENABLED:-false}" = "true" ]; then
+    if ! aws dynamodb describe-table --region "$REGION" --table-name "$JOBS_TABLE" >/dev/null 2>&1; then
+        aws dynamodb create-table --region "$REGION" --table-name "$JOBS_TABLE" \
+            --attribute-definitions AttributeName=userId,AttributeType=S AttributeName=jobId,AttributeType=S \
+            --key-schema AttributeName=userId,KeyType=HASH AttributeName=jobId,KeyType=RANGE \
+            --billing-mode PAY_PER_REQUEST >/dev/null
+        aws dynamodb wait table-exists --region "$REGION" --table-name "$JOBS_TABLE"
+    fi
+    JOB_TTL=$(aws dynamodb describe-time-to-live --region "$REGION" --table-name "$JOBS_TABLE" \
+        --query TimeToLiveDescription.TimeToLiveStatus --output text)
+    if [ "$JOB_TTL" != "ENABLED" ] && [ "$JOB_TTL" != "ENABLING" ]; then
+        aws dynamodb update-time-to-live --region "$REGION" --table-name "$JOBS_TABLE" \
+            --time-to-live-specification Enabled=true,AttributeName=ttl >/dev/null
+    fi
+fi
+
 # --------------------------------------------------------------------------- #
 echo "[4/7] Lambda function"
 # --------------------------------------------------------------------------- #
@@ -132,18 +157,20 @@ BUILD_DIR="$REPO_ROOT/.build"
 ZIP_PATH="$BUILD_DIR/$FUNCTION_NAME.zip"
 mkdir -p "$BUILD_DIR"
 rm -f "$ZIP_PATH"
-(cd "$REPO_ROOT/lambda" && zip -q "$ZIP_PATH" lambda_function.py llm_providers.py openwebui_agent.py)
+(cd "$REPO_ROOT/lambda" && zip -q "$ZIP_PATH" lambda_function.py llm_providers.py openwebui_agent.py async_jobs.py)
 
 # Forward only the runtime settings that are actually set. JSON (not the CLI
 # shorthand) so URLs, commas and JSON values like AI_EXTRA_BODY survive intact.
-ENV_JSON=$(DYNAMODB_TABLE="$TABLE_NAME" python3 - <<'PY'
+ENV_JSON=$(DYNAMODB_TABLE="$TABLE_NAME" AI_JOBS_TABLE="$JOBS_TABLE" AI_WORKER_FUNCTION="$WORKER_NAME" python3 - <<'PY'
 import json, os
 names = """AI_PROVIDER AI_MODEL AI_BASE_URL AI_CHAT_PATH AI_API_KEY AI_API_KEY_SSM_PARAM
 AI_AUTH_HEADER AI_TIMEOUT_SECONDS AI_MAX_TOKENS AI_MAX_TOKENS_PARAM AI_TEMPERATURE
 AI_EXTRA_BODY AI_ALLOW_HTTP SYSTEM_PROMPT DYNAMODB_TABLE
 OPENWEBUI_SAVE_CHATS OPENWEBUI_AGENT_MODE OPENWEBUI_WEB_SEARCH OPENWEBUI_TOOL_IDS OPENWEBUI_AGENT_POLL_SECONDS
 SESSION_TTL_MINUTES MAX_HISTORY MAX_SPEECH_LENGTH PER_PERSON_HISTORY
-LAMBDA_SAFETY_MARGIN_SECONDS ALEXA_SKILL_ID""".split()
+LAMBDA_SAFETY_MARGIN_SECONDS ALEXA_SKILL_ID
+AI_ASYNC_ENABLED AI_ASYNC_WAIT_SECONDS AI_WORKER_TIMEOUT_SECONDS AI_JOB_TTL_MINUTES
+AI_JOBS_TABLE AI_WORKER_FUNCTION""".split()
 print(json.dumps({"Variables": {n: os.environ[n] for n in names if os.environ.get(n)}}))
 PY
 )
@@ -164,6 +191,22 @@ else
         --timeout "$LAMBDA_TIMEOUT" --memory-size 256 --environment "$ENV_JSON" >/dev/null
     aws lambda wait function-active --region "$REGION" --function-name "$FUNCTION_NAME"
     echo "  created"
+fi
+if [ "${AI_ASYNC_ENABLED:-false}" = "true" ]; then
+    if aws lambda get-function --region "$REGION" --function-name "$WORKER_NAME" >/dev/null 2>&1; then
+        aws lambda update-function-code --region "$REGION" --function-name "$WORKER_NAME" \
+            --zip-file "fileb://$ZIP_PATH" >/dev/null
+        aws lambda wait function-updated --region "$REGION" --function-name "$WORKER_NAME"
+        aws lambda update-function-configuration --region "$REGION" --function-name "$WORKER_NAME" \
+            --timeout "$WORKER_TIMEOUT" --environment "$ENV_JSON" >/dev/null
+        aws lambda wait function-updated --region "$REGION" --function-name "$WORKER_NAME"
+    else
+        aws lambda create-function --region "$REGION" --function-name "$WORKER_NAME" \
+            --runtime python3.12 --role "arn:aws:iam::${ACCOUNT_ID}:role/${ROLE_NAME}" \
+            --handler lambda_function.lambda_handler --zip-file "fileb://$ZIP_PATH" \
+            --timeout "$WORKER_TIMEOUT" --memory-size 256 --environment "$ENV_JSON" >/dev/null
+        aws lambda wait function-active --region "$REGION" --function-name "$WORKER_NAME"
+    fi
 fi
 LAMBDA_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${FUNCTION_NAME}"
 

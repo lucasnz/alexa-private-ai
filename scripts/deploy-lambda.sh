@@ -20,7 +20,7 @@ cd "$(dirname "$0")/../lambda"
 
 echo "Packaging Lambda..."
 rm -f "$ZIP_PATH"
-zip -r "$ZIP_PATH" lambda_function.py llm_providers.py openwebui_agent.py
+zip -r "$ZIP_PATH" lambda_function.py llm_providers.py openwebui_agent.py async_jobs.py
 
 echo "Deploying to $FUNCTION_NAME..."
 aws lambda update-function-code \
@@ -32,3 +32,10 @@ echo "Waiting for update..."
 aws lambda wait function-updated --function-name "$FUNCTION_NAME" --region "$REGION"
 
 echo "Done."
+
+if [ "${AI_ASYNC_ENABLED:-false}" = "true" ]; then
+    WORKER_NAME="${AI_WORKER_FUNCTION:-alexa-my-agent-worker}"
+    aws lambda update-function-code --function-name "$WORKER_NAME" \
+        --zip-file "fileb://$ZIP_PATH" --region "$REGION"
+    aws lambda wait function-updated --function-name "$WORKER_NAME" --region "$REGION"
+fi
