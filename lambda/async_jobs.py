@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import time
-from datetime import datetime, timezone
 
 import boto3
 from botocore.exceptions import ClientError
@@ -46,7 +45,7 @@ def latest(user_id):
 def submit(user_id, request_id, messages, model):
     """Create one job. Never overwrite an active or unread result."""
     current = latest(user_id)
-    if current and current["status"] in ("pending", "running", "completed") and not current.get("delivered"):
+    if current and status(current) in ("pending", "running", "completed") and not current.get("delivered"):
         return current, False
     jid = job_id(request_id)
     existing = get(user_id, jid)
@@ -109,7 +108,7 @@ def deliver(user_id, jid):
 
 
 def worker(event, context):
-    from llm_providers import ChatClient, LLMConfig, LLMError, to_speech
+    from llm_providers import ChatClient, LLMConfig, to_speech
     user_id, jid = event["userId"], event["jobId"]
     item = get(user_id, jid)
     if not item:
@@ -126,7 +125,7 @@ def worker(event, context):
         raise
     try:
         cfg = LLMConfig.from_env()
-        remaining = max(1, min(cfg.timeout if not cfg.agent_mode else WORKER_TIMEOUT - 3,
+        remaining = max(1, min(float(os.environ.get("AI_WORKER_AI_TIMEOUT_SECONDS", str(WORKER_TIMEOUT - 3))),
                                context.get_remaining_time_in_millis() / 1000 - 3))
         result = to_speech(ChatClient(cfg).complete(item["messages"], timeout=remaining),
                            min(int(os.environ.get("MAX_SPEECH_LENGTH", "4000")), 7500))

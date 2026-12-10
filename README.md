@@ -403,3 +403,37 @@ CloudWatch logs show timings for `create_chat`, `start_agent`, `poll_runs`,
 remaining time budget. They do not log prompts, keys, chat IDs or responses.
 A timeout close to `AI_TIMEOUT_SECONDS` usually means the shared agent
 budget has been exhausted, not necessarily a TCP connection failure.
+
+## Optional asynchronous responses (all AI providers)
+
+Set `AI_ASYNC_ENABLED=true` to use a separate background Lambda for **any**
+provider (`openwebui`, `openai`, `tensorx`, `hermes`, or `custom`). Each request
+starts in a background worker, and the Alexa Lambda waits briefly for a fast
+answer. If the job is still running, Alexa says to ask for the result later.
+Say **"Alexa, ask my agent to get the result"** after a moment. A single active
+or unread job is allowed per Alexa user/recognised voice profile. New questions
+while a job is pending return its status rather than silently replacing it.
+
+```bash
+AI_ASYNC_ENABLED=true
+AI_ASYNC_WAIT_SECONDS=4.5
+AI_WORKER_TIMEOUT_SECONDS=60
+AI_WORKER_AI_TIMEOUT_SECONDS=55
+AI_JOB_TTL_MINUTES=30
+```
+
+Run `./scripts/full-deploy.sh` to create `alexa-my-agent-jobs` (DynamoDB),
+`alexa-my-agent-worker` (Lambda), and the necessary IAM permissions. This is
+an **opt-in** feature; `AI_ASYNC_ENABLED=false` preserves synchronous behavior.
+The worker uses the same provider settings and Open WebUI tools as the existing
+Lambda. A job's result is added to conversation history when Alexa delivers it.
+The pending message is not added to history. Background jobs store prompts and
+answers in DynamoDB until TTL expiry; TTL deletion is eventually consistent.
+
+**Limitations:** Alexa cannot spontaneously speak the finished result. You must
+ask for it again. Worker retries do not rerun an already-claimed job; if a
+worker is killed, its deadline marks the job failed on the next status check.
+An unexpected interruption between result delivery and history persistence
+can leave a delivered answer out of history. This design is intended for a
+single private user/household and should be validated in a development skill
+before relying on it.

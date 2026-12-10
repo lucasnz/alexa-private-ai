@@ -67,7 +67,7 @@ aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name AlexaMyAgentDynam
   "Version": "2012-10-17",
   "Statement": [{
     "Effect": "Allow",
-    "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
+    "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:UpdateItem"],
     "Resource": ["arn:aws:dynamodb:'"$REGION"':'"$ACCOUNT_ID"':table/'"$TABLE_NAME"'",
                  "arn:aws:dynamodb:'"$REGION"':'"$ACCOUNT_ID"':table/'"$JOBS_TABLE"'"]
   }]}'
@@ -169,7 +169,7 @@ AI_EXTRA_BODY AI_ALLOW_HTTP SYSTEM_PROMPT DYNAMODB_TABLE
 OPENWEBUI_SAVE_CHATS OPENWEBUI_AGENT_MODE OPENWEBUI_WEB_SEARCH OPENWEBUI_TOOL_IDS OPENWEBUI_AGENT_POLL_SECONDS
 SESSION_TTL_MINUTES MAX_HISTORY MAX_SPEECH_LENGTH PER_PERSON_HISTORY
 LAMBDA_SAFETY_MARGIN_SECONDS ALEXA_SKILL_ID
-AI_ASYNC_ENABLED AI_ASYNC_WAIT_SECONDS AI_WORKER_TIMEOUT_SECONDS AI_JOB_TTL_MINUTES
+AI_ASYNC_ENABLED AI_ASYNC_WAIT_SECONDS AI_WORKER_TIMEOUT_SECONDS AI_WORKER_AI_TIMEOUT_SECONDS AI_JOB_TTL_MINUTES
 AI_JOBS_TABLE AI_WORKER_FUNCTION""".split()
 print(json.dumps({"Variables": {n: os.environ[n] for n in names if os.environ.get(n)}}))
 PY

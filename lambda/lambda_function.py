@@ -241,7 +241,7 @@ def _async_result(user_id, job=None):
 
 
 def _async_question(event, context, user_id, query, history):
-    from async_jobs import submit, dispatch, get, latest, status, update_failed, WAIT
+    from async_jobs import submit, dispatch, get, status, update_failed, job_id, WAIT
     request_id = event['request'].get('requestId')
     if not request_id:
         return build_response("I couldn't identify that request. Please try again.", end_session=False)
@@ -249,7 +249,7 @@ def _async_question(event, context, user_id, query, history):
     try:
         job, created = submit(user_id, request_id, messages, LLM.cfg.model)
         if not created:
-            if job['jobId'] != __import__('async_jobs').job_id(request_id):
+            if job['jobId'] != job_id(request_id):
                 return _async_result(user_id, job)
         else:
             try:
