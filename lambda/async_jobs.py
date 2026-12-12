@@ -76,8 +76,8 @@ def dispatch(user_id, jid):
 
 def update_failed(user_id, jid, reason="The AI request failed. Please try again."):
     TABLE.update_item(Key={"userId": user_id, "jobId": jid},
-                      UpdateExpression="SET #s=:s, result=:r",
-                      ExpressionAttributeNames={"#s": "status"},
+                      UpdateExpression="SET #s=:s, #result=:r",
+                      ExpressionAttributeNames={"#s": "status", "#result": "result"},
                       ConditionExpression="#s IN (:p,:rstatus)",
                       # Never overwrite completed results.
                       ExpressionAttributeValues={":s": "failed", ":r": reason,
@@ -130,9 +130,9 @@ def worker(event, context):
         result = to_speech(ChatClient(cfg).complete(item["messages"], timeout=remaining),
                            min(int(os.environ.get("MAX_SPEECH_LENGTH", "4000")), 7500))
         TABLE.update_item(Key={"userId": user_id, "jobId": jid},
-                          UpdateExpression="SET #s=:done, result=:result, completedAt=:now",
+                          UpdateExpression="SET #s=:done, #result=:result, completedAt=:now",
                           ConditionExpression="#s=:running",
-                          ExpressionAttributeNames={"#s": "status"},
+                          ExpressionAttributeNames={"#s": "status", "#result": "result"},
                           ExpressionAttributeValues={":done": "completed", ":running": "running",
                                                      ":result": result, ":now": int(time.time())})
     except Exception:
