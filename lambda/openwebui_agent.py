@@ -16,7 +16,7 @@ class AgentError(Exception):
         self.spoken = spoken
 
 
-def _http(base, key, method, path, deadline, body=None, auth_header="Authorization"):
+def _http(base, key, method, path, deadline, body=None, auth_header="Authorization", debug=False):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise AgentError("deadline exceeded", "The search took too long. Please try again.")
@@ -26,10 +26,14 @@ def _http(base, key, method, path, deadline, body=None, auth_header="Authorizati
     req = urllib.request.Request(base + path,
         data=json.dumps(body).encode() if body is not None else None,
         headers=headers, method=method)
+    if debug and body is not None:
+        log.warning("Open WebUI HTTP request body: %s", json.dumps(body))
     started_at = time.monotonic()
     try:
         with urllib.request.urlopen(req, timeout=max(.1, remaining)) as response:
             data = response.read()
+            if debug:
+                log.warning("Open WebUI HTTP response body: %s", data.decode("utf-8", "replace"))
             return json.loads(data) if data and data.strip() != b"null" else None
     except urllib.error.HTTPError as exc:
         log.warning("Open WebUI agent HTTP %s", exc.code)
@@ -79,7 +83,8 @@ def complete(cfg, messages, timeout):
                  "modelIdx": 0, "done": False, "timestamp": now + 1}
     chat_id = None
     def call(method, path, body=None):
-        return _http(base, cfg.api_key, method, path, deadline, body, cfg.auth_header)
+        return _http(base, cfg.api_key, method, path, deadline, body, cfg.auth_header,
+                     cfg.debug_http_bodies)
     try:
         created = call("POST", "/api/v1/chats/new", {"chat": {
             "title": "Alexa request", "models": [cfg.model],

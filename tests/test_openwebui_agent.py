@@ -21,7 +21,7 @@ def test_agent_config():
 
 def test_native_agent_flow(monkeypatch):
     calls = []
-    def fake_http(base, key, method, path, deadline, body=None, auth_header="Authorization"):
+    def fake_http(base, key, method, path, deadline, body=None, auth_header="Authorization", debug=False):
         calls.append((method, path, body))
         if path == "/api/v1/chats/new":
             return {"id": "chat1"}
@@ -52,7 +52,7 @@ def test_native_agent_flow(monkeypatch):
 
 def test_cleanup_on_failure(monkeypatch):
     calls = []
-    def fake_http(base, key, method, path, deadline, body=None, auth_header="Authorization"):
+    def fake_http(base, key, method, path, deadline, body=None, auth_header="Authorization", debug=False):
         calls.append(method)
         if path.endswith("/new"):
             return {"id": "chat1"}
@@ -69,3 +69,22 @@ def test_non_agent_stays_non_agent():
     c = LLMConfig.from_env({"AI_PROVIDER": "openwebui", "AI_BASE_URL": "https://example.org",
                             "AI_MODEL": "m", "AI_API_KEY": "k"})
     assert not c.agent_mode
+
+
+def test_http_debug_logs_body_only_when_enabled(monkeypatch, caplog):
+    import io, json, logging, time
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self): return b'{"answer":"private reply"}'
+    monkeypatch.setattr(agent.urllib.request, 'urlopen', lambda req, timeout: Response())
+    with caplog.at_level(logging.WARNING):
+        agent._http('https://example.org', 'secret', 'POST', '/api/chat/completions',
+                    time.monotonic() + 3, {'message': 'private prompt'}, debug=False)
+    assert 'private prompt' not in caplog.text and 'private reply' not in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        agent._http('https://example.org', 'secret', 'POST', '/api/chat/completions',
+                    time.monotonic() + 3, {'message': 'private prompt'}, debug=True)
+    assert 'private prompt' in caplog.text and 'private reply' in caplog.text
+    assert 'secret' not in caplog.text

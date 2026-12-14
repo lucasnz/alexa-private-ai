@@ -12,9 +12,13 @@ import time
 
 import boto3
 from botocore.exceptions import ClientError
+from boto3.dynamodb.types import TypeSerializer
 
 log = logging.getLogger(__name__)
 TABLE = boto3.resource("dynamodb").Table(os.environ.get("AI_JOBS_TABLE", "alexa-my-agent-jobs"))
+HISTORY_TABLE = os.environ.get("DYNAMODB_TABLE", "alexa-my-agent-sessions")
+MAX_HISTORY = int(os.environ.get("MAX_HISTORY", "20"))
+SESSION_TTL = int(os.environ.get("SESSION_TTL_MINUTES", "10"))
 WORKER_NAME = os.environ.get("AI_WORKER_FUNCTION", "alexa-my-agent-worker")
 WAIT = float(os.environ.get("AI_ASYNC_WAIT_SECONDS", "4.5"))
 WORKER_TIMEOUT = int(os.environ.get("AI_WORKER_TIMEOUT_SECONDS", "60"))
@@ -42,10 +46,26 @@ def latest(user_id):
     return get(user_id, item["currentJobId"]) if item else None
 
 
+def result_job(user_id):
+    pointer = TABLE.get_item(Key={"userId": user_id, "jobId": "LATEST"},
+                             ConsistentRead=True).get("Item")
+    if not pointer:
+        return None
+    unread = pointer.get("unreadJobId")
+    if unread:
+        job = get(user_id, unread)
+        if job and not job.get("delivered"):
+            return job
+    return get(user_id, pointer["currentJobId"])
+
+
+
 def submit(user_id, request_id, messages, model):
     """Create one job. Never overwrite an active or unread result."""
     current = latest(user_id)
-    if current and status(current) in ("pending", "running", "completed") and not current.get("delivered"):
+    if current and status(current) in ("pending", "running"):
+        return current, False
+    if current and status(current) == "completed" and not current.get("historyCommitted"):
         return current, False
     jid = job_id(request_id)
     existing = get(user_id, jid)
@@ -61,8 +81,16 @@ def submit(user_id, request_id, messages, model):
         if not _conditional(exc):
             raise
         return get(user_id, jid), False
-    TABLE.put_item(Item={"userId": user_id, "jobId": "LATEST", "currentJobId": jid,
-                         "ttl": now + TTL_MINUTES * 60})
+    previous = TABLE.get_item(Key={"userId": user_id, "jobId": "LATEST"},
+                              ConsistentRead=True).get("Item", {})
+    unread = previous.get("unreadJobId")
+    if not unread and current and current.get("status") == "completed" and not current.get("delivered"):
+        unread = current["jobId"]
+    pointer = {"userId": user_id, "jobId": "LATEST", "currentJobId": jid,
+               "ttl": now + TTL_MINUTES * 60}
+    if unread:
+        pointer["unreadJobId"] = unread
+    TABLE.put_item(Item=pointer)
     return item, True
 
 
@@ -107,6 +135,55 @@ def deliver(user_id, jid):
         raise
 
 
+def _av(item):
+    serializer = TypeSerializer()
+    return {key: serializer.serialize(value) for key, value in item.items()}
+
+
+def commit_history(user_id, jid, question, answer):
+    """Atomically append an exchange and complete the job exactly once.
+
+    The history version guards against concurrent writes from other async
+    commits. Transaction cancellation is retried with a fresh history read.
+    """
+    history_table = boto3.resource("dynamodb").Table(HISTORY_TABLE)
+    client = boto3.client("dynamodb")
+    for attempt in range(5):
+        existing = history_table.get_item(Key={"userId": user_id}, ConsistentRead=True).get("Item", {})
+        version = existing.get("historyVersion")
+        history = list(existing.get("history", []))
+        history.extend([question, {"role": "assistant", "content": answer}])
+        history = history[-MAX_HISTORY * 2:]
+        now = int(time.time())
+        new_item = {"userId": user_id, "history": history, "historyVersion": (version or 0) + 1,
+                    "updatedAt": now, "ttl": now + SESSION_TTL * 60}
+        condition = "attribute_not_exists(historyVersion)" if version is None else "historyVersion = :v"
+        values = {} if version is None else {":v": TypeSerializer().serialize(version)}
+        try:
+            client.transact_write_items(TransactItems=[
+                {"Put": {"TableName": HISTORY_TABLE, "Item": _av(new_item),
+                         "ConditionExpression": condition,
+                         **({"ExpressionAttributeValues": values} if values else {})}},
+                {"Update": {"TableName": TABLE.name,
+                            "Key": _av({"userId": user_id, "jobId": jid}),
+                            "UpdateExpression": "SET #s=:done, #r=:result, historyCommitted=:yes, completedAt=:now",
+                            "ConditionExpression": "#s=:running AND attribute_not_exists(historyCommitted)",
+                            "ExpressionAttributeNames": {"#s": "status", "#r": "result"},
+                            "ExpressionAttributeValues": _av({":done": "completed", ":result": answer,
+                                                             ":yes": True, ":now": now, ":running": "running"})}}
+            ])
+            return
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "TransactionCanceledException":
+                raise
+            job = get(user_id, jid)
+            if job and job.get("historyCommitted") and job.get("status") == "completed":
+                return  # Already committed, e.g. ambiguous network retry.
+            if attempt == 4:
+                raise
+            time.sleep(.02 * (attempt + 1))
+
+
 def worker(event, context):
     from llm_providers import ChatClient, LLMConfig, to_speech
     user_id, jid = event["userId"], event["jobId"]
@@ -129,12 +206,7 @@ def worker(event, context):
                                context.get_remaining_time_in_millis() / 1000 - 3))
         result = to_speech(ChatClient(cfg).complete(item["messages"], timeout=remaining),
                            min(int(os.environ.get("MAX_SPEECH_LENGTH", "4000")), 7500))
-        TABLE.update_item(Key={"userId": user_id, "jobId": jid},
-                          UpdateExpression="SET #s=:done, #result=:result, completedAt=:now",
-                          ConditionExpression="#s=:running",
-                          ExpressionAttributeNames={"#s": "status", "#result": "result"},
-                          ExpressionAttributeValues={":done": "completed", ":running": "running",
-                                                     ":result": result, ":now": int(time.time())})
+        commit_history(user_id, jid, item["messages"][-1], result)
     except Exception:
         log.exception("Async worker failed (message content not logged)")
         try:

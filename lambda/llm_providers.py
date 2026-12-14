@@ -84,6 +84,7 @@ class LLMConfig:
     temperature: Optional[float] = None
     extra_body: Mapping = field(default_factory=dict)
     max_tokens_param: str = "max_tokens"
+    debug_http_bodies: bool = False
     agent_save_chats: bool = False
     agent_mode: bool = False
     agent_web_search: bool = False
@@ -149,6 +150,7 @@ class LLMConfig:
             # Omitted unless set: some reasoning models reject non-default values.
             temperature=_opt_float(env.get("AI_TEMPERATURE")),
             extra_body=extra,
+            debug_http_bodies=env.get("AI_DEBUG_HTTP_BODIES", "false").lower() == "true",
             agent_save_chats=env.get("OPENWEBUI_SAVE_CHATS", "false").lower() == "true",
             agent_mode=agent_mode,
             agent_web_search=env.get("OPENWEBUI_WEB_SEARCH", "false").lower() == "true",
@@ -216,12 +218,17 @@ class ChatClient:
             else:  # e.g. Open WebUI behind a proxy that owns Authorization
                 headers[cfg.auth_header] = cfg.api_key
 
+        if cfg.debug_http_bodies:
+            log.warning("AI HTTP request body: %s", json.dumps(body))
         req = urllib.request.Request(
             cfg.url, data=json.dumps(body).encode(), headers=headers, method="POST")
 
         try:
             with urllib.request.urlopen(req, timeout=timeout or cfg.timeout) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
+                raw = resp.read().decode("utf-8")
+                if cfg.debug_http_bodies:
+                    log.warning("AI HTTP response body: %s", raw)
+                payload = json.loads(raw)
         except urllib.error.HTTPError as e:
             detail = _safe_read(e)
             log.error("LLM HTTP %s from %s: %s", e.code, cfg.provider, detail[:500])

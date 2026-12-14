@@ -50,10 +50,33 @@ class Table:
 @pytest.fixture
 def jobs(monkeypatch):
     table = Table()
+    import boto3.dynamodb.types  # load serializer before replacing boto3 with a stub
     boto3 = types.ModuleType('boto3')
-    boto3.resource = lambda name: types.SimpleNamespace(Table=lambda name: table)
+    history = __import__('conftest').FakeTable()
+    history.get_item = lambda Key, **kw: {'Item': history.items[Key['userId']]} if Key['userId'] in history.items else {}
+    table.name = 'alexa-my-agent-jobs'
+    boto3.resource = lambda name: types.SimpleNamespace(Table=lambda name: history if name == 'alexa-my-agent-sessions' else table)
     calls = []
-    boto3.client = lambda name: types.SimpleNamespace(invoke=lambda **kw: calls.append(kw) or {'StatusCode': 202})
+    def transact_write_items(TransactItems):
+        from boto3.dynamodb.types import TypeDeserializer
+        decoder = TypeDeserializer()
+        def decode(values):
+            return {k: decoder.deserialize(v) for k, v in values.items()}
+        put, update = TransactItems
+        new_history = decode(put['Put']['Item'])
+        old = history.items.get(new_history['userId'], {})
+        if old.get('historyVersion', 0) != new_history['historyVersion'] - 1:
+            raise ClientError({'Error': {'Code': 'TransactionCanceledException', 'Message': 'conflict'}}, 'TransactWriteItems')
+        key = decode(update['Update']['Key'])
+        job = table.items[(key['userId'], key['jobId'])]
+        if job['status'] != 'running' or job.get('historyCommitted'):
+            raise ClientError({'Error': {'Code': 'TransactionCanceledException', 'Message': 'conflict'}}, 'TransactWriteItems')
+        vals = decode(update['Update']['ExpressionAttributeValues'])
+        history.items[new_history['userId']] = new_history
+        job.update(status='completed', result=vals[':result'], historyCommitted=True, completedAt=vals[':now'])
+    boto3.client = lambda name: types.SimpleNamespace(
+        invoke=lambda **kw: calls.append(kw) or {'StatusCode': 202},
+        transact_write_items=transact_write_items)
     monkeypatch.setitem(sys.modules, 'boto3', boto3)
     sys.modules.pop('async_jobs', None)
     sys.path.insert(0, __import__('os').path.abspath('lambda'))
@@ -80,7 +103,7 @@ def test_submit_duplicate_and_user_isolation(jobs):
 def test_completed_job_delivered_once(jobs):
     m, t, _ = jobs
     job, _ = m.submit('alice','req1',[{'role':'user','content':'hi'}],'m')
-    t.items[('alice',job['jobId'])].update(status='completed', result='answer')
+    t.items[('alice',job['jobId'])].update(status='completed', result='answer', historyCommitted=True)
     assert m.deliver('alice',job['jobId']) is True
     assert m.deliver('alice',job['jobId']) is False
     assert m.submit('alice','req2',[{'role':'user','content':'next'}],'m')[1]
@@ -122,7 +145,8 @@ def test_handler_async_pending_then_result(load_handler, jobs, monkeypatch):
     assert 'still working' in speech(pending)
     assert len(calls) == 1
     job = m.latest('amzn1.ask.account.A')
-    t.items[('amzn1.ask.account.A',job['jobId'])].update(status='completed', result='Three headlines.')
+    t.items[('amzn1.ask.account.A',job['jobId'])].update(status='completed', result='Three headlines.', historyCommitted=True)
+    lf.table.items['amzn1.ask.account.A'] = {'userId': 'amzn1.ask.account.A', 'history': [job['messages'][-1], {'role': 'assistant', 'content': 'Three headlines.'}]}
     answer = lf.lambda_handler(make_event('GetResultIntent'), None)
     assert 'Three headlines' in speech(answer)
     assert len(lf.get_session_history('amzn1.ask.account.A')) == 2
@@ -153,3 +177,31 @@ def test_handler_reports_failed_and_pending_jobs(load_handler, jobs, monkeypatch
     assert 'still working' in speech(lf.lambda_handler(make_event('GetResultIntent'),None))
     t.items[('alice',job['jobId'])]['deadline']=0
     assert "didn't complete" in speech(lf.lambda_handler(make_event('GetResultIntent'),None))
+
+
+def test_worker_commits_history_before_delivery(jobs, monkeypatch):
+    m, t, _ = jobs
+    import llm_providers as lp
+    monkeypatch.setattr(lp.LLMConfig, 'from_env', classmethod(lambda cls: types.SimpleNamespace(timeout=7, agent_mode=False)))
+    monkeypatch.setattr(lp.ChatClient, 'complete', lambda self, messages, timeout=None: 'Fresh answer')
+    job, _ = m.submit('alice', 'new', [{'role': 'user', 'content': 'First question'}], 'm')
+    ctx = types.SimpleNamespace(get_remaining_time_in_millis=lambda: 60000)
+    m.worker({'userId': 'alice', 'jobId': job['jobId']}, ctx)
+    done = m.latest('alice')
+    assert done['historyCommitted'] and not done['delivered']
+    assert done['result'] == 'Fresh answer'
+    # A follow-up is accepted before delivery; the completed result remains retrievable.
+    next_job, created = m.submit('alice', 'next', [{'role': 'user', 'content': 'Follow-up'}], 'm')
+    assert created and next_job['jobId'] != job['jobId']
+    assert m.result_job('alice')['jobId'] == job['jobId']
+    assert m.deliver('alice', job['jobId'])
+    assert not m.deliver('alice', job['jobId'])
+
+
+def test_commit_history_idempotent(jobs, monkeypatch):
+    m, t, _ = jobs
+    job, _ = m.submit('alice', 'once', [{'role': 'user', 'content': 'Hi'}], 'm')
+    t.items[('alice', job['jobId'])]['status'] = 'running'
+    m.commit_history('alice', job['jobId'], {'role': 'user', 'content': 'Hi'}, 'Hello')
+    m.commit_history('alice', job['jobId'], {'role': 'user', 'content': 'Hi'}, 'Hello')
+    assert m.get('alice', job['jobId'])['historyCommitted'] is True

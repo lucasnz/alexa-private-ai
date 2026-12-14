@@ -145,3 +145,17 @@ def test_to_speech_strips_markup():
 def test_to_speech_truncates_at_sentence():
     out = to_speech("One sentence here. " * 500, limit=100)
     assert len(out) < 140 and out.endswith("That's the short version.")
+
+
+def test_debug_http_bodies_opt_in(fake_llm, caplog):
+    import logging
+    with caplog.at_level(logging.WARNING):
+        _client(fake_llm).complete([{'role': 'user', 'content': 'private question'}])
+    assert 'private question' not in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        _client(fake_llm, AI_DEBUG_HTTP_BODIES='true').complete([{'role': 'user', 'content': 'private question'}])
+    assert 'AI HTTP request body' in caplog.text
+    assert 'AI HTTP response body' in caplog.text
+    assert 'private question' in caplog.text
+    assert 'Bearer sk-1' not in caplog.text

@@ -218,8 +218,8 @@ def handle_intent(event, context=None):
 
 
 def _async_result(user_id, job=None):
-    from async_jobs import latest, status, deliver
-    job = job or latest(user_id)
+    from async_jobs import result_job, status, deliver
+    job = job or result_job(user_id)
     state = status(job)
     if state == 'missing':
         speech = "There's no outstanding request."
@@ -227,13 +227,12 @@ def _async_result(user_id, job=None):
         speech = "I'm still working on that. Ask me for the result shortly."
     elif state == 'failed':
         speech = "That request didn't complete. Please ask me again."
+    elif not job.get('historyCommitted'):
+        speech = "I'm finishing that answer. Ask me again shortly."
     elif job.get('delivered'):
         speech = "You've already received that answer. Ask me another question."
     elif deliver(user_id, job['jobId']):
-        # Only the first delivery adds the turn to the conversation.
-        history = get_session_history(user_id)
-        history.extend([job['messages'][-1], {'role': 'assistant', 'content': job['result']}])
-        save_session(user_id, history)
+        # History was committed transactionally by the worker.
         speech = job['result']
     else:
         speech = "You've already received that answer."
