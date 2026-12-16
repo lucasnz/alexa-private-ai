@@ -159,6 +159,21 @@ def handle_intent(event, context=None):
     slots = event['request']['intent'].get('slots', {})
     query = slots.get('query', {}).get('value', '')
 
+    # Alexa may classify an explicit result command as ChatIntent because
+    # AMAZON.SearchQuery accepts broad free-text utterances. Handle these
+    # commands locally before creating an asynchronous AI job.
+    if ASYNC_ENABLED and isinstance(query, str):
+        import re
+        normalized = re.sub(r"[?.!]+$", "", " ".join(query.casefold().split())).strip()
+        if normalized in {
+            "for the result", "to get the result", "get the result", "get my result",
+            "for the answer", "to get the answer", "get the answer",
+            "give me the result", "retrieve the result", "retrieve my answer",
+            "check my request", "check the result", "is my answer ready",
+            "is the result ready", "what did you find",
+        }:
+            return _async_result(user_id)
+
     if not query:
         # Slot is empty - delegate to Alexa's dialog model for elicitation
         dialog_state = event['request'].get('dialogState', '')
